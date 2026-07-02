@@ -1,0 +1,8 @@
+# custom_ops.yaml
+# Registers specformer::spectral_gating for the ExecuTorch portable runtime.
+# This file is used by the ExecuTorch codegen to wire the C++ kernel to the op.
+
+- func: specformer::spectral_gating.out(Tensor input, int h, int w, *, Tensor(a!) output) -> Tensor(a!)
+  kernels:
+    - arg_meta: null
+      kernel_name: torch::executor::native::spectral_gating_out

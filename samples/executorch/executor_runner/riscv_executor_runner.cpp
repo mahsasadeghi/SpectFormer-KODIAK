@@ -45,7 +45,7 @@ using executorch::runtime::TensorInfo;
  * used and other data used like the planned memory pool (e.g. memory-planned
  * buffers to use for mutable tensor data).
  */
-const size_t method_allocation_pool_size = 20 * 1024 * 1024;
+const size_t method_allocation_pool_size = 96 * 1024 * 1024;
 unsigned char
 	__attribute__((section("input_data_sec"), aligned(16))) method_allocation_pool[method_allocation_pool_size];
 
@@ -213,10 +213,14 @@ Result<BufferCleanup> prepare_input_tensors(Method &method, MemoryAllocator &all
 
 } // namespace
 
+#include "input_image.h"
+
 int main()
 {
 	executorch::runtime::runtime_init();
 	std::vector<std::pair<char *, size_t>> input_buffers;
+	// Use real ImageNet image instead of all-ones
+	input_buffers.push_back({(char*)input_image, INPUT_SIZE * sizeof(float)});
 	size_t pte_size = model_pte_size;
 
 	ET_LOG(Info, "Model in %p %c", model_pte, model_pte[0]);

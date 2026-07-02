@@ -64,11 +64,11 @@ target_link_libraries(pthreadpool PUBLIC compile_commands)
 target_link_libraries(app PRIVATE
   # "-Wl,--whole-archive" 
   extension_runner_util executorch executorch_core portable_ops_lib portable_kernels 
-  xnnpack_backend XNNPACK xnnpack-microkernels-prod extension_threadpool
+  xnnpack_backend XNNPACK microkernels-prod extension_threadpool quantized_kernels quantized_ops_lib
   # "-Wl,--no-whole-archive"`
 )
 
 target_include_directories(app PRIVATE ${ET_INCLUDE_PATH} ${CMAKE_CURRENT_BINARY_DIR} ${CMAKE_CURRENT_SOURCE_DIR})
-target_sources(app PRIVATE riscv_executor_runner.cpp model_pte.c)
+target_sources(app PRIVATE riscv_executor_runner.cpp model_pte.c spectral_gating_op.cpp fft2d_rvv.c fft2_scalar.c)
 zephyr_linker_sources(DATA_SECTIONS  custom-sections.ld)
 

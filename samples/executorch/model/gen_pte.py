@@ -1,3 +1,4 @@
+from spectformer import SpectralGatingNetwork
 import torch
 import torchvision.models as models
 
@@ -22,13 +23,13 @@ import argparse
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--pte", type=str, default="model.pte", help="Path to output the PTE file.")
-parser.add_argument("--model", type=str, choices=["mobilenet", "squeezenet", "lenet", "alexnet", "mobilenetv3small", "transformer"],
+parser.add_argument("--model", type=str, choices=["mobilenet", "squeezenet", "lenet", "alexnet", "mobilenetv3small", "transformer", "specformer"],
                     default="mobilenet",
-                    help="Choose the model to export: 'mobilenet' (default), 'squeezenet', 'lenet', 'alexnet', 'mobilenetv3small', or 'transformer'.")
-parser.add_argument("--precision", type=str, choices=["fp32", "fp16"],
+                    help="Choose the model to export: 'mobilenet' (default), 'squeezenet', 'lenet', 'alexnet', 'mobilenetv3small', 'transformer', or 'specformer'.")
+parser.add_argument("--precision", type=str, choices=["fp32", "fp16", "qd8"],
                     default="fp32",
                     help="Choose the model data type, fp32 or fp16")
-args = parser.parse_args()
+args, _ = parser.parse_known_args()
 pte_path = args.pte
 
 print("Selected Model:", args.model)
@@ -90,6 +91,23 @@ elif args.model == "gpt2":
     dynamic_shape = (
         {1: torch.export.Dim("token_dim", max=model.config.block_size)},
         )
+elif args.model == "specformer":
+    import sys
+    sys.path.append('/scratch2/mahsa/zephyr-chipyard-sw/samples/executorch/model')
+    from spectformer import SpectFormer, spectformer_tiny, SpectralGatingNetwork
+    if "tiny" in args.pte:
+        model = spectformer_tiny().eval()
+        checkpoint = torch.load(
+            '/scratch2/mahsa/specformer-train/SpectFormers/vanilla_architecture/logs/spectformer-tiny/checkpoint_best.pth',
+            weights_only=False)
+        model.load_state_dict(checkpoint["model"])
+        print("Loaded tiny checkpoint_best.pth")
+    else:
+        model = SpectFormer(img_size=224, patch_size=16, embed_dim=384, depth=12).eval()
+        checkpoint = torch.load("/scratch2/mahsa/specformer-train/checkpoints/checkpoint_best.pth", weights_only=False)
+        model.load_state_dict(checkpoint["model"])
+        print("Loaded pretrained weights successfully")
+    sample_inputs = (torch.randn(1, 3, 224, 224),)
 
 # model = Int8DynActInt4WeightQuantizer(precision=torch.int8, groupsize=32).quantize(model)
 # half precision
@@ -99,13 +117,41 @@ elif args.precision == "fp16":
     model = model.half()
     sample_inputs = (sample_inputs[0].half(),)
     exported_program: ExportedProgram = export(model, sample_inputs)
+elif args.precision == "qd8":
+    from executorch.backends.xnnpack.quantizer.xnnpack_quantizer import (
+        XNNPACKQuantizer,
+        get_symmetric_quantization_config,
+    )
+    from torchao.quantization.pt2e.quantize_pt2e import convert_pt2e, prepare_pt2e
+    # Load quantized ops shared library (required for out variants)
+    torch.ops.load_library(
+        "/scratch2/mahsa/zephyr-chipyard-sw/tools/miniforge3/envs/zephyr/lib/python3.12/site-packages/executorch/kernels/quantized/libquantized_ops_aot_lib.so"
+    )
+    quantizer = XNNPACKQuantizer()
+    quantizer.set_global(get_symmetric_quantization_config(
+        is_dynamic=True,
+        is_per_channel=True,
+    ))
+    quantizer.set_module_type(SpectralGatingNetwork, None)
+    model = export_for_training(model, sample_inputs).module()
+    model = prepare_pt2e(model, quantizer)
+    model(*sample_inputs)  # calibration
+    model = convert_pt2e(model)
+    exported_program: ExportedProgram = export(model, sample_inputs)
 # fp32
-edge: EdgeProgramManager = to_edge(exported_program)
+from executorch.exir import EdgeCompileConfig
+edge: EdgeProgramManager = to_edge(exported_program, compile_config=EdgeCompileConfig(_core_aten_ops_exception_list=[torch.ops.aten.view_as_complex.default, torch.ops.aten._fft_c2r.default, torch.ops.aten._fft_r2c.default, torch.ops.aten.view_as_real.default, torch.ops.aten.view_as_real_copy.default, torch.ops.aten.complex.default]))
 
 # Set up the partitioner (using XnnpackPartitioner as in the original code)
 edge = edge.to_backend(XnnpackPartitioner())
 
-exec_prog = edge.to_executorch()
+from executorch.exir import ExecutorchBackendConfig
+from executorch.exir.passes import MemoryPlanningPass
+exec_prog = edge.to_executorch(
+    ExecutorchBackendConfig(
+        passes=[],
+    )
+)
 
 with open(pte_path, "wb") as file:
     exec_prog.write_to_file(file)
